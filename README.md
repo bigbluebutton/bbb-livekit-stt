@@ -167,6 +167,7 @@ load, child process count).
 | `bbb_stt_language_detection_mismatch_total` | Counter | `provider` | Transcripts whose language differs from the requested one |
 | `bbb_stt_transcript_publish_failures_total` | Counter | `provider` | Transcripts lost because publishing to Redis failed |
 | `bbb_stt_provider_errors_total` | Counter | `provider`, `region`, `phase`, `reason`, `recoverable` | Errors the provider reported: `phase` is `connect` or `stream`; `reason` is `auth`, `rate_limited`, `http_4xx`, `http_5xx`, `timeout`, `connection` or `unknown` (Gladia only) |
+| `bbb_stt_region_failovers_total` | Counter | `provider`, `from_region`, `to_region` | Sessions started again in another region after theirs could not connect (Gladia only) |
 
 Caveats worth knowing:
 - No metric carries a meeting or user label, to keep cardinality bounded. The
@@ -194,6 +195,8 @@ Caveats worth knowing:
   between language labels.
 - **A session Gladia never opened still counts as started.** It ends with
   `reason="connect_error"`; `reason="error"` is a failure once open.
+- **A region failover is a new session.** The failed attempt ends with
+  `reason="connect_error"`, and the next region's attempt counts another start.
 - **`bbb_stt_provider_errors_total` counts attempts, not sessions.** The SDK
   retries a failed Gladia session request up to three times. Each attempt it
   retries counts with `recoverable="true"`; the one that ends the session

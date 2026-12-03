@@ -319,7 +319,7 @@ class BaseSttAgent(EventEmitter, ABC):
         task.add_done_callback(self._pipelines.discard)
         return task
 
-    def _release_session_slot(self, user_id: str, end_reason: str):
+    def _release_session_slot(self, user_id: str, end_reason: str) -> bool:
         """Close out a finished pipeline's own session.
 
         Called from the pipeline task itself. A session that replaced it while
@@ -333,11 +333,18 @@ class BaseSttAgent(EventEmitter, ABC):
         """
         info = self.processing_info.get(user_id)
         if info is None or info["task"] is not asyncio.current_task():
-            return
+            return False
 
         del self.processing_info[user_id]
         self.metrics.session_stopped(self.provider_name, info["metrics_locale"])
         self.metrics.session_ended(self.provider_name, end_reason)
+        return True
+
+    def _after_connect_failure(self, user_id: str, stream, error: Exception) -> None:
+        """Hook for a session the provider never opened, called once it has ended.
+
+        A provider that can open the session elsewhere restarts it here.
+        """
 
     def update_locale_for_user(self, user_id: str, locale: str):
         """Move a participant to a new locale by restarting their session.
@@ -546,6 +553,7 @@ class BaseSttAgent(EventEmitter, ABC):
         forward: asyncio.Task | None = None
         process: asyncio.Task | None = None
         end_reason = SESSION_END_ERROR
+        connect_failure: Exception | None = None
 
         try:
             audio_stream = rtc.AudioStream(track, **self._audio_stream_options())
@@ -585,6 +593,7 @@ class BaseSttAgent(EventEmitter, ABC):
             phase, reason = classify_provider_error(e)
             if phase == PROVIDER_ERROR_PHASE_CONNECT:
                 end_reason = SESSION_END_CONNECT_ERROR
+                connect_failure = e
             message = (
                 f"Error during transcription for track {track.sid} of "
                 f"{participant.identity} ({self.provider_name}, {phase} error, "
@@ -598,7 +607,11 @@ class BaseSttAgent(EventEmitter, ABC):
         finally:
             # Before the first await: a stop that arrives while the legs unwind
             # would otherwise cancel this teardown and leave both streams open.
-            self._release_session_slot(participant.identity, end_reason)
+            released = self._release_session_slot(participant.identity, end_reason)
+            if released and connect_failure is not None:
+                self._after_connect_failure(
+                    participant.identity, stt_stream, connect_failure
+                )
 
             legs = [leg for leg in (forward, process) if leg is not None]
             for leg in legs:

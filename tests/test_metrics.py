@@ -45,6 +45,7 @@ class TestCollectorRegistration:
             "bbb_stt_language_detection_mismatch_total",
             "bbb_stt_transcript_publish_failures_total",
             "bbb_stt_provider_errors_total",
+            "bbb_stt_region_failovers_total",
         }
         collected = {m.name for m in registry.collect()}
         # Counters are collected without their _total suffix.

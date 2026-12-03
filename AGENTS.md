@@ -48,6 +48,7 @@ dependencies, run the agent, and run tests.
   - **`gladia.py`** — `GladiaSttAgent` + `GladiaConfig` and the `gladia_config`
     singleton. Wraps the official LiveKit Gladia plugin. Confidence filtering via
     `_should_emit()` and translation support via `translation_lang_map`.
+    Region failover in `_after_connect_failure()`, a base pipeline hook.
   - **`openai.py`** — `OpenAiSttAgent` + `OpenAiConfig`. **Does not use the LiveKit
     OpenAI plugin**: it is a direct `aiohttp` client against
     `{base_url}/v1/audio/transcriptions`, because the plugin's `stream()` speaks a

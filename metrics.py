@@ -190,6 +190,12 @@ class SttMetrics:
             ["provider", "region", "phase", "reason", "recoverable"],
             registry=registry,
         )
+        self.region_failovers = Counter(
+            "bbb_stt_region_failovers_total",
+            "Sessions started again in another provider region after theirs could not connect (Gladia only)",
+            ["provider", "from_region", "to_region"],
+            registry=registry,
+        )
         self.transcript_publish_failures = Counter(
             "bbb_stt_transcript_publish_failures_total",
             "Transcripts lost because publishing to Redis failed",
@@ -308,6 +314,11 @@ class SttMetrics:
             phase=phase,
             reason=reason,
             recoverable="true" if recoverable else "false",
+        ).inc()
+
+    def region_failover(self, provider: str, from_region: str, to_region: str) -> None:
+        self.region_failovers.labels(
+            provider=provider, from_region=from_region, to_region=to_region
         ).inc()
 
     def transcript_publish_failed(self, provider: str) -> None:
