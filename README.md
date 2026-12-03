@@ -166,6 +166,7 @@ load, child process count).
 | `bbb_stt_provider_audio_seconds_total` | Counter | `provider` | Audio seconds sent to the provider, as counted by the Gladia plugin (Gladia only) |
 | `bbb_stt_language_detection_mismatch_total` | Counter | `provider` | Transcripts whose language differs from the requested one |
 | `bbb_stt_transcript_publish_failures_total` | Counter | `provider` | Transcripts lost because publishing to Redis failed |
+| `bbb_stt_provider_errors_total` | Counter | `provider`, `region`, `phase`, `reason`, `recoverable` | Errors the provider reported: `phase` is `connect` or `stream`; `reason` is `auth`, `rate_limited`, `http_4xx`, `http_5xx`, `timeout`, `connection` or `unknown` (Gladia only) |
 
 Caveats worth knowing:
 - No metric carries a meeting or user label, to keep cardinality bounded. The
@@ -194,6 +195,10 @@ Caveats worth knowing:
 - **A provider can reject a session after accepting it.** Gladia checks the
   language only once its stream runs. A locale it cannot honour starts a session
   that ends with `bbb_stt_session_ends_total{reason="error"}`.
+- **`bbb_stt_provider_errors_total` counts attempts, not sessions.** The SDK
+  retries a failed Gladia session request up to three times. Each attempt it
+  retries counts with `recoverable="true"`; the one that ends the session
+  with `recoverable="false"`. A refused WebSocket handshake is not retried.
 - **Voxtral gives up on a server that keeps refusing sessions.** A refusal is a
   WebSocket that opens, then closes or sends another event than
   `session.created`. A refusal 10 minutes after an earlier one, with no session

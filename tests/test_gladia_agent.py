@@ -11,6 +11,7 @@ from prometheus_client import CollectorRegistry
 
 from metrics import SttMetrics
 from providers.gladia import GladiaConfig, GladiaSttAgent
+from tests.test_provider_errors import _handshake_error, _init_failure
 
 
 def _make_agent(interim_results=None, **kwargs):
@@ -586,3 +587,56 @@ class TestProviderCapabilities:
             translation_enabled=True, translation_target_languages=["pt"]
         )
         assert agent.translation_enabled is True
+
+
+class TestProviderErrors:
+    def _agent(self, region=None):
+        registry = CollectorRegistry()
+        # Real plugin STT: its emitter delivers the events.
+        # region is passed explicitly: another test module loads .env, which can
+        # set GLADIA_REGION.
+        agent = GladiaSttAgent(
+            GladiaConfig(api_key="fake-key", region=region),
+            metrics=SttMetrics(registry),
+        )
+        return agent, registry
+
+    def _errors(self, registry, region="eu-west"):
+        return {
+            (s.labels["phase"], s.labels["reason"], s.labels["recoverable"]): s.value
+            for metric in registry.collect()
+            if metric.name == "bbb_stt_provider_errors"
+            for s in metric.samples
+            if s.name == "bbb_stt_provider_errors_total"
+            and s.labels["provider"] == "gladia"
+            and s.labels["region"] == region
+        }
+
+    def _emit(self, agent, error, recoverable):
+        agent.stt.emit(
+            "error",
+            stt.STTError(
+                timestamp=0.0, label="gladia", error=error, recoverable=recoverable
+            ),
+        )
+
+    def test_labels_the_configured_region(self):
+        agent, registry = self._agent(region="us-west")
+
+        self._emit(agent, _handshake_error(503), recoverable=False)
+
+        assert self._errors(registry, region="us-west") == {
+            ("connect", "http_5xx", "false"): 1.0
+        }
+
+    def test_counts_each_retried_attempt_apart_from_the_last(self):
+        agent, registry = self._agent()
+
+        for _ in range(3):
+            self._emit(agent, _init_failure(401), recoverable=True)
+        self._emit(agent, _init_failure(401), recoverable=False)
+
+        assert self._errors(registry) == {
+            ("connect", "auth", "true"): 3.0,
+            ("connect", "auth", "false"): 1.0,
+        }

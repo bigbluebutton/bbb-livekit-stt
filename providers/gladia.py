@@ -20,6 +20,10 @@ from metrics import (
     SttMetrics,
 )
 from providers.base import BaseSttAgent, BaseSttConfig
+from providers.errors import classify_provider_error
+
+# Mirrors the plugin's default region.
+DEFAULT_REGION = "eu-west"
 
 DEFAULT_TRANSLATION_LANG_MAP = "de:de-DE,en:en-US,es:es-ES,fr:fr-FR,hi:hi-IN,it:it-IT,ja:ja-JP,pt:pt-BR,ru:ru-RU,zh:zh-CN"
 
@@ -182,7 +186,21 @@ class GladiaSttAgent(BaseSttAgent):
                 "GLADIA_ENERGY_FILTER is not supported and is ignored: it ends "
                 "transcription at the speaker's first pause of 1.5 s or longer."
             )
+        self.region = config.region or DEFAULT_REGION
         self.stt = GladiaSTT(**config.to_stt_kwargs())
+        self.stt.on("error", self._on_stt_error)
+
+    def _on_stt_error(self, error: stt.STTError) -> None:
+        # The SDK's retried session-init failures show only here; the pipeline
+        # sees just the final error.
+        phase, reason = classify_provider_error(error.error)
+        self.metrics.provider_error(
+            self.provider_name,
+            phase,
+            reason,
+            region=self.region,
+            recoverable=error.recoverable,
+        )
 
     @property
     def reports_confidence(self) -> bool:

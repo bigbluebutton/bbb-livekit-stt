@@ -183,6 +183,12 @@ class SttMetrics:
             ["provider"],
             registry=registry,
         )
+        self.provider_errors = Counter(
+            "bbb_stt_provider_errors_total",
+            "Errors the STT provider's streams reported, retried ones included (Gladia only)",
+            ["provider", "region", "phase", "reason", "recoverable"],
+            registry=registry,
+        )
         self.transcript_publish_failures = Counter(
             "bbb_stt_transcript_publish_failures_total",
             "Transcripts lost because publishing to Redis failed",
@@ -286,6 +292,22 @@ class SttMetrics:
 
         if reported_lang != requested_lang:
             self.language_detection_mismatch.labels(provider=provider).inc()
+
+    def provider_error(
+        self, provider: str, phase: str, reason: str, *, region: str, recoverable: bool
+    ) -> None:
+        """Count a provider stream error, once per SDK attempt.
+
+        The SDK retries recoverable errors; only a session's last error is not
+        recoverable.
+        """
+        self.provider_errors.labels(
+            provider=provider,
+            region=region,
+            phase=phase,
+            reason=reason,
+            recoverable="true" if recoverable else "false",
+        ).inc()
 
     def transcript_publish_failed(self, provider: str) -> None:
         self.transcript_publish_failures.labels(provider=provider).inc()
