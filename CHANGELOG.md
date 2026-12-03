@@ -5,6 +5,10 @@ Intermediate pre-release changes will only be registered *separately* in their
 respective tag's CHANGELOG.
 Final releases will consolidate all intermediate changes in chronological order.
 
+## UNRELEASED
+
+* fix: log why a provider stream failed, without its URL credentials
+
 ## v0.5.0
 
 * fix: import the STT provider before the worker forks job processes

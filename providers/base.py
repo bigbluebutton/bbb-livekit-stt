@@ -16,6 +16,7 @@ from livekit.agents import (
 from events import EventEmitter
 from metrics import (
     AGENT_FAILURE_ROOM_CONNECT,
+    PROVIDER_ERROR_UNKNOWN,
     SESSION_END_AUDIO_ENDED,
     SESSION_END_ERROR,
     SESSION_END_PROVIDER_CLOSED,
@@ -25,6 +26,11 @@ from metrics import (
     SESSION_FAILURE_STREAM_ERROR,
     SttMetrics,
     stt_metrics,
+)
+from providers.errors import (
+    classify_provider_error,
+    describe_error,
+    format_traceback,
 )
 
 
@@ -574,7 +580,17 @@ class BaseSttAgent(EventEmitter, ABC):
         except asyncio.CancelledError:
             logging.info(f"Transcription for {participant.identity} was cancelled.")
         except Exception as e:
-            logging.error(f"Error during transcription for track {track.sid}: {e}")
+            phase, reason = classify_provider_error(e)
+            message = (
+                f"Error during transcription for track {track.sid} of "
+                f"{participant.identity} ({self.provider_name}, {phase} error, "
+                f"{reason}): {describe_error(e)}"
+            )
+            if reason == PROVIDER_ERROR_UNKNOWN:
+                # It may be the agent's own bug. Not exc_info: the exception
+                # text can hold a URL with the session's credentials.
+                message += "\n" + format_traceback(e)
+            logging.error(message)
         finally:
             # Before the first await: a stop that arrives while the legs unwind
             # would otherwise cancel this teardown and leave both streams open.

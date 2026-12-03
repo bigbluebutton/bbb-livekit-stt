@@ -40,6 +40,19 @@ SESSION_END_AUDIO_ENDED = "audio_ended"
 # here, not in bbb_stt_session_start_failures_total.
 SESSION_END_ERROR = "error"
 
+# connect: opening the session (session request or WebSocket handshake).
+# stream: on a session already open.
+PROVIDER_ERROR_PHASE_CONNECT = "connect"
+PROVIDER_ERROR_PHASE_STREAM = "stream"
+
+PROVIDER_ERROR_AUTH = "auth"
+PROVIDER_ERROR_RATE_LIMITED = "rate_limited"
+PROVIDER_ERROR_HTTP_4XX = "http_4xx"
+PROVIDER_ERROR_HTTP_5XX = "http_5xx"
+PROVIDER_ERROR_TIMEOUT = "timeout"
+PROVIDER_ERROR_CONNECTION = "connection"
+PROVIDER_ERROR_UNKNOWN = "unknown"
+
 AGENT_FAILURE_UNKNOWN_PROVIDER = "unknown_provider"
 AGENT_FAILURE_ROOM_CONNECT = "room_connect_error"
 AGENT_FAILURE_REDIS_CONNECT = "redis_connect_error"
