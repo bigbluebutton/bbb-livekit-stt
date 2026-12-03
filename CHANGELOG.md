@@ -9,6 +9,7 @@ Final releases will consolidate all intermediate changes in chronological order.
 
 * feat(gladia): count provider errors by phase and reason
 * fix: log why a provider stream failed, without its URL credentials
+* fix: end a session its provider never opened as connect_error
 
 ## v0.5.0
 

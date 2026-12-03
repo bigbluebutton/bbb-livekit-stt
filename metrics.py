@@ -36,8 +36,9 @@ SESSION_FAILURE_STREAM_ERROR = "stream_error"
 SESSION_END_STOPPED = "stopped"
 SESSION_END_PROVIDER_CLOSED = "provider_closed"
 SESSION_END_AUDIO_ENDED = "audio_ended"
-# A provider can reject a session after accepting it. That failure is counted
-# here, not in bbb_stt_session_start_failures_total.
+# The provider opens its session after the start is counted, so a refusal
+# ends the session instead of failing its start.
+SESSION_END_CONNECT_ERROR = "connect_error"
 SESSION_END_ERROR = "error"
 
 # connect: opening the session (session request or WebSocket handshake).

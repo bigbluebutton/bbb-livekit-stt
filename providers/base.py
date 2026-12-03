@@ -16,8 +16,10 @@ from livekit.agents import (
 from events import EventEmitter
 from metrics import (
     AGENT_FAILURE_ROOM_CONNECT,
+    PROVIDER_ERROR_PHASE_CONNECT,
     PROVIDER_ERROR_UNKNOWN,
     SESSION_END_AUDIO_ENDED,
+    SESSION_END_CONNECT_ERROR,
     SESSION_END_ERROR,
     SESSION_END_PROVIDER_CLOSED,
     SESSION_END_STOPPED,
@@ -581,6 +583,8 @@ class BaseSttAgent(EventEmitter, ABC):
             logging.info(f"Transcription for {participant.identity} was cancelled.")
         except Exception as e:
             phase, reason = classify_provider_error(e)
+            if phase == PROVIDER_ERROR_PHASE_CONNECT:
+                end_reason = SESSION_END_CONNECT_ERROR
             message = (
                 f"Error during transcription for track {track.sid} of "
                 f"{participant.identity} ({self.provider_name}, {phase} error, "

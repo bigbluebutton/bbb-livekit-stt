@@ -157,7 +157,7 @@ load, child process count).
 | `bbb_stt_active_agents` | Gauge | `provider` | Running agents, one per room job |
 | `bbb_stt_session_starts_total` | Counter | `provider` | Sessions successfully started |
 | `bbb_stt_session_start_failures_total` | Counter | `provider`, `reason` | Sessions that could not be established |
-| `bbb_stt_session_ends_total` | Counter | `provider`, `reason` | Sessions that ended: `stopped`, `provider_closed`, `audio_ended` or `error` |
+| `bbb_stt_session_ends_total` | Counter | `provider`, `reason` | Sessions that ended: `stopped`, `provider_closed`, `audio_ended`, `connect_error` or `error` |
 | `bbb_stt_agent_start_failures_total` | Counter | `provider`, `reason` | Agents that could not be established |
 | `bbb_stt_transcripts_total` | Counter | `provider`, `event_type` | Transcripts that passed filtering and were sent to BBB |
 | `bbb_stt_transcripts_discarded_total` | Counter | `provider`, `event_type`, `reason` | Transcripts dropped before publication |
@@ -192,9 +192,8 @@ Caveats worth knowing:
 - **A locale change restarts the participant's session.** It appears as a stop
   and a start: `bbb_stt_session_starts_total` advances and the session gauge moves
   between language labels.
-- **A provider can reject a session after accepting it.** Gladia checks the
-  language only once its stream runs. A locale it cannot honour starts a session
-  that ends with `bbb_stt_session_ends_total{reason="error"}`.
+- **A session Gladia never opened still counts as started.** It ends with
+  `reason="connect_error"`; `reason="error"` is a failure once open.
 - **`bbb_stt_provider_errors_total` counts attempts, not sessions.** The SDK
   retries a failed Gladia session request up to three times. Each attempt it
   retries counts with `recoverable="true"`; the one that ends the session
