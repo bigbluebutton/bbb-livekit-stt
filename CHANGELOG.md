@@ -5,7 +5,7 @@ Intermediate pre-release changes will only be registered *separately* in their
 respective tag's CHANGELOG.
 Final releases will consolidate all intermediate changes in chronological order.
 
-## UNRELEASED
+## v0.6.0
 
 * feat(gladia): count provider errors by phase and reason
 * feat(gladia): fail a session over to another region
