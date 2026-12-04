@@ -225,6 +225,15 @@ class TestGladiaConfigDefaults:
         assert config.min_confidence_interim == pytest.approx(0.2)
         assert config.min_confidence_final == pytest.approx(0.5)
 
+    def test_region_failover_defaults(self):
+        config = GladiaConfig()
+        assert config.fallback_regions is None
+        assert config.region_retry_after_s == pytest.approx(60.0)
+
+    def test_fallback_regions_come_from_the_env(self, monkeypatch):
+        monkeypatch.setenv("GLADIA_FALLBACK_REGIONS", "eu-west")
+        assert GladiaConfig().fallback_regions == ["eu-west"]
+
 
 class TestOpenAiConfigDefaults:
     @pytest.fixture(autouse=True)

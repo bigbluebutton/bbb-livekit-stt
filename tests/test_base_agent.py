@@ -2,6 +2,7 @@ import asyncio
 import inspect
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from livekit import rtc
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, stt
@@ -16,6 +17,7 @@ from metrics import (
 from prometheus_client import CollectorRegistry
 
 from providers.base import BaseSttAgent, BaseSttConfig
+from tests.test_provider_errors import _handshake_error, _init_failure
 
 
 class StubSttAgent(BaseSttAgent):
@@ -956,18 +958,27 @@ class TestSessionAccountingWhenAPipelineDies:
 
         assert self._ends(registry, agent) == {"provider_closed": 1.0}
 
-    async def test_a_provider_error_ends_as_error(self):
-        """A locale the provider rejects is accepted at start and fails in the
-        stream's background task: this is where it shows."""
-        stt_stream = _ProviderEndsStream(ValueError("400 unsupported language"))
+    async def _ends_after_failing_with(self, error):
+        stt_stream = _ProviderEndsStream(error)
         agent, registry, task, patcher = await self._session_with(
             stt_stream, _BlockingStream()
         )
         stt_stream.ended.set()
         await asyncio.gather(task, return_exceptions=True)
         patcher.stop()
+        return self._ends(registry, agent)
 
-        assert self._ends(registry, agent) == {"error": 1.0}
+    async def test_an_open_stream_failing_ends_as_error(self):
+        ends = await self._ends_after_failing_with(
+            aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+        )
+
+        assert ends == {"error": 1.0}
+
+    async def test_a_session_the_provider_never_opened_ends_as_connect_error(self):
+        ends = await self._ends_after_failing_with(_init_failure(400))
+
+        assert ends == {"connect_error": 1.0}
 
     async def test_the_audio_running_out_ends_as_audio_ended(self):
         agent, registry, task, patcher = await self._session_with(
@@ -1057,6 +1068,49 @@ class TestSessionAccountingWhenAPipelineDies:
 
         assert self._ends(registry, agent) == {"provider_closed": 1.0}
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+class TestPipelineFailureLog:
+    async def _fail_with(self, error, caplog):
+        class Agent(StubSttAgent):
+            provider_name = "gladia"
+
+            def _create_stt_stream(self, locale):
+                return stt_stream
+
+        stt_stream = _ProviderEndsStream(error)
+        agent = Agent(BaseSttConfig(), metrics=SttMetrics(CollectorRegistry()))
+        agent.room = MagicMock()
+        agent.room.remote_participants = {"p": _with_audio_track(_stub_participant())}
+
+        with patch("providers.base.rtc.AudioStream", return_value=_BlockingStream()):
+            agent.handle_speech_locale_change("user_1", "pt-BR", "gladia")
+            task = agent.processing_info["user_1"]["task"]
+            stt_stream.ended.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+        [record] = [r for r in caplog.records if r.levelname == "ERROR"]
+        return record
+
+    async def test_names_the_session_phase_and_cause(self, caplog):
+        record = await self._fail_with(_handshake_error(503), caplog)
+        message = record.getMessage()
+
+        assert "TR_mic" in message
+        assert "user_1" in message
+        assert "(gladia, connect error, http_5xx)" in message
+        assert "WSServerHandshakeError: 503" in message
+        assert "secret-token" not in caplog.text
+        assert "secret-blob" not in caplog.text
+        assert "Traceback" not in caplog.text
+
+    async def test_an_unclassified_failure_leaves_the_credentials_out(self, caplog):
+        """A handshake answered 200 (e.g. by a proxy) is unclassified, so its
+        traceback is logged, with the URL's query removed."""
+        await self._fail_with(_handshake_error(200), caplog)
+
+        assert "Traceback" in caplog.text
+        assert "secret-token" not in caplog.text
 
 
 class TestMicrophoneTrackSelection:

@@ -157,7 +157,7 @@ load, child process count).
 | `bbb_stt_active_agents` | Gauge | `provider` | Running agents, one per room job |
 | `bbb_stt_session_starts_total` | Counter | `provider` | Sessions successfully started |
 | `bbb_stt_session_start_failures_total` | Counter | `provider`, `reason` | Sessions that could not be established |
-| `bbb_stt_session_ends_total` | Counter | `provider`, `reason` | Sessions that ended: `stopped`, `provider_closed`, `audio_ended` or `error` |
+| `bbb_stt_session_ends_total` | Counter | `provider`, `reason` | Sessions that ended: `stopped`, `provider_closed`, `audio_ended`, `connect_error` or `error` |
 | `bbb_stt_agent_start_failures_total` | Counter | `provider`, `reason` | Agents that could not be established |
 | `bbb_stt_transcripts_total` | Counter | `provider`, `event_type` | Transcripts that passed filtering and were sent to BBB |
 | `bbb_stt_transcripts_discarded_total` | Counter | `provider`, `event_type`, `reason` | Transcripts dropped before publication |
@@ -166,6 +166,8 @@ load, child process count).
 | `bbb_stt_provider_audio_seconds_total` | Counter | `provider` | Audio seconds sent to the provider, as counted by the Gladia plugin (Gladia only) |
 | `bbb_stt_language_detection_mismatch_total` | Counter | `provider` | Transcripts whose language differs from the requested one |
 | `bbb_stt_transcript_publish_failures_total` | Counter | `provider` | Transcripts lost because publishing to Redis failed |
+| `bbb_stt_provider_errors_total` | Counter | `provider`, `region`, `phase`, `reason`, `recoverable` | Errors the provider reported: `phase` is `connect` or `stream`; `reason` is `auth`, `rate_limited`, `http_4xx`, `http_5xx`, `timeout`, `connection` or `unknown` (Gladia only) |
+| `bbb_stt_region_failovers_total` | Counter | `provider`, `from_region`, `to_region` | Sessions started again in another region after theirs could not connect (Gladia only) |
 
 Caveats worth knowing:
 - No metric carries a meeting or user label, to keep cardinality bounded. The
@@ -191,9 +193,14 @@ Caveats worth knowing:
 - **A locale change restarts the participant's session.** It appears as a stop
   and a start: `bbb_stt_session_starts_total` advances and the session gauge moves
   between language labels.
-- **A provider can reject a session after accepting it.** Gladia checks the
-  language only once its stream runs. A locale it cannot honour starts a session
-  that ends with `bbb_stt_session_ends_total{reason="error"}`.
+- **A session Gladia never opened still counts as started.** It ends with
+  `reason="connect_error"`; `reason="error"` is a failure once open.
+- **A region failover is a new session.** The failed attempt ends with
+  `reason="connect_error"`, and the next region's attempt counts another start.
+- **`bbb_stt_provider_errors_total` counts attempts, not sessions.** The SDK
+  retries a failed Gladia session request up to three times. Each attempt it
+  retries counts with `recoverable="true"`; the one that ends the session
+  with `recoverable="false"`. A refused WebSocket handshake is not retried.
 - **Voxtral gives up on a server that keeps refusing sessions.** A refusal is a
   WebSocket that opens, then closes or sends another event than
   `session.created`. A refusal 10 minutes after an earlier one, with no session

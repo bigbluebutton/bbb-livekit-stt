@@ -36,9 +36,23 @@ SESSION_FAILURE_STREAM_ERROR = "stream_error"
 SESSION_END_STOPPED = "stopped"
 SESSION_END_PROVIDER_CLOSED = "provider_closed"
 SESSION_END_AUDIO_ENDED = "audio_ended"
-# A provider can reject a session after accepting it. That failure is counted
-# here, not in bbb_stt_session_start_failures_total.
+# The provider opens its session after the start is counted, so a refusal
+# ends the session instead of failing its start.
+SESSION_END_CONNECT_ERROR = "connect_error"
 SESSION_END_ERROR = "error"
+
+# connect: opening the session (session request or WebSocket handshake).
+# stream: on a session already open.
+PROVIDER_ERROR_PHASE_CONNECT = "connect"
+PROVIDER_ERROR_PHASE_STREAM = "stream"
+
+PROVIDER_ERROR_AUTH = "auth"
+PROVIDER_ERROR_RATE_LIMITED = "rate_limited"
+PROVIDER_ERROR_HTTP_4XX = "http_4xx"
+PROVIDER_ERROR_HTTP_5XX = "http_5xx"
+PROVIDER_ERROR_TIMEOUT = "timeout"
+PROVIDER_ERROR_CONNECTION = "connection"
+PROVIDER_ERROR_UNKNOWN = "unknown"
 
 AGENT_FAILURE_UNKNOWN_PROVIDER = "unknown_provider"
 AGENT_FAILURE_ROOM_CONNECT = "room_connect_error"
@@ -170,6 +184,18 @@ class SttMetrics:
             ["provider"],
             registry=registry,
         )
+        self.provider_errors = Counter(
+            "bbb_stt_provider_errors_total",
+            "Errors the STT provider's streams reported, retried ones included (Gladia only)",
+            ["provider", "region", "phase", "reason", "recoverable"],
+            registry=registry,
+        )
+        self.region_failovers = Counter(
+            "bbb_stt_region_failovers_total",
+            "Sessions started again in another provider region after theirs could not connect (Gladia only)",
+            ["provider", "from_region", "to_region"],
+            registry=registry,
+        )
         self.transcript_publish_failures = Counter(
             "bbb_stt_transcript_publish_failures_total",
             "Transcripts lost because publishing to Redis failed",
@@ -273,6 +299,27 @@ class SttMetrics:
 
         if reported_lang != requested_lang:
             self.language_detection_mismatch.labels(provider=provider).inc()
+
+    def provider_error(
+        self, provider: str, phase: str, reason: str, *, region: str, recoverable: bool
+    ) -> None:
+        """Count a provider stream error, once per SDK attempt.
+
+        The SDK retries recoverable errors; only a session's last error is not
+        recoverable.
+        """
+        self.provider_errors.labels(
+            provider=provider,
+            region=region,
+            phase=phase,
+            reason=reason,
+            recoverable="true" if recoverable else "false",
+        ).inc()
+
+    def region_failover(self, provider: str, from_region: str, to_region: str) -> None:
+        self.region_failovers.labels(
+            provider=provider, from_region=from_region, to_region=to_region
+        ).inc()
 
     def transcript_publish_failed(self, provider: str) -> None:
         self.transcript_publish_failures.labels(provider=provider).inc()

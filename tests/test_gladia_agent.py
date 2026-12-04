@@ -1,8 +1,10 @@
 import asyncio
 import contextlib
 import logging
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from livekit import rtc
 from livekit.agents import stt
@@ -11,6 +13,14 @@ from prometheus_client import CollectorRegistry
 
 from metrics import SttMetrics
 from providers.gladia import GladiaConfig, GladiaSttAgent
+from tests.test_base_agent import _BlockingStream, _ProviderEndsStream
+from tests.test_provider_errors import (
+    _handshake_error,
+    _init_failure,
+    _raised_from,
+    _refused,
+    _wrapped,
+)
 
 
 def _make_agent(interim_results=None, **kwargs):
@@ -586,3 +596,314 @@ class TestProviderCapabilities:
             translation_enabled=True, translation_target_languages=["pt"]
         )
         assert agent.translation_enabled is True
+
+
+class TestProviderErrors:
+    def _agent(self):
+        registry = CollectorRegistry()
+        # Real plugin STT: its emitter delivers the events.
+        # region is passed explicitly: another test module loads .env, which can
+        # set GLADIA_REGION.
+        agent = GladiaSttAgent(
+            GladiaConfig(api_key="fake-key", region=None),
+            metrics=SttMetrics(registry),
+        )
+        return agent, registry
+
+    def _agent_with_fallback(self):
+        registry = CollectorRegistry()
+        agent = GladiaSttAgent(
+            GladiaConfig(
+                api_key="fake-key", region="us-west", fallback_regions=["eu-west"]
+            ),
+            metrics=SttMetrics(registry),
+        )
+        return agent, registry
+
+    def _errors(self, registry, region="eu-west"):
+        return {
+            (s.labels["phase"], s.labels["reason"], s.labels["recoverable"]): s.value
+            for metric in registry.collect()
+            if metric.name == "bbb_stt_provider_errors"
+            for s in metric.samples
+            if s.name == "bbb_stt_provider_errors_total"
+            and s.labels["provider"] == "gladia"
+            and s.labels["region"] == region
+        }
+
+    def _emit(self, plugin, error, recoverable):
+        plugin.emit(
+            "error",
+            stt.STTError(
+                timestamp=0.0, label="gladia", error=error, recoverable=recoverable
+            ),
+        )
+
+    def test_labels_each_region_with_its_own_name(self):
+        agent, registry = self._agent_with_fallback()
+
+        self._emit(agent._stts["eu-west"], _handshake_error(503), recoverable=False)
+
+        assert self._errors(registry, region="eu-west") == {
+            ("connect", "http_5xx", "false"): 1.0
+        }
+        assert self._errors(registry, region="us-west") == {}
+
+        self._emit(agent._stts["us-west"], _handshake_error(503), recoverable=False)
+
+        assert self._errors(registry, region="us-west") == {
+            ("connect", "http_5xx", "false"): 1.0
+        }
+
+    def test_counts_each_retried_attempt_apart_from_the_last(self):
+        agent, registry = self._agent()
+
+        for _ in range(3):
+            self._emit(agent.stt, _init_failure(401), recoverable=True)
+        self._emit(agent.stt, _init_failure(401), recoverable=False)
+
+        assert self._errors(registry) == {
+            ("connect", "auth", "true"): 3.0,
+            ("connect", "auth", "false"): 1.0,
+        }
+
+
+def _failed(error):
+    """A provider stream whose session already failed with `error`."""
+    stream = _ProviderEndsStream(error)
+    stream.ended.set()
+    return stream
+
+
+class TestRegionFailover:
+    def _agent(self, streams, retry_after_s=60.0):
+        """`streams` maps each region to the streams its sessions get, in order."""
+        registry = CollectorRegistry()
+        config = GladiaConfig(
+            api_key="fake-key",
+            region="us-west",
+            fallback_regions=["eu-west"],
+            region_retry_after_s=retry_after_s,
+        )
+
+        def region_stt(**kwargs):
+            plugin = MagicMock(spec=GladiaSTT)
+            plugin.stream.side_effect = list(streams.get(kwargs["region"], []))
+            return plugin
+
+        with patch("providers.gladia.GladiaSTT", side_effect=region_stt):
+            agent = GladiaSttAgent(config, metrics=SttMetrics(registry))
+
+        track = MagicMock()
+        track.sid = "TR_mic"
+        agent.room = MagicMock()
+        agent.room.remote_participants = {
+            "p": _make_participant("user_1", audio_track=track)
+        }
+        return agent, registry
+
+    async def _run_session(self, agent):
+        """Start user_1's session and let failovers run until one stays open."""
+        with patch(
+            "providers.base.rtc.AudioStream",
+            side_effect=lambda *_, **__: _BlockingStream(),
+        ):
+            agent.handle_speech_locale_change("user_1", "en-US", "gladia")
+            for _ in range(5):
+                info = agent.processing_info.get("user_1")
+                if info is None or not isinstance(info["stream"], _ProviderEndsStream):
+                    break
+                await asyncio.gather(info["task"], return_exceptions=True)
+
+    async def _stop(self, agent):
+        info = agent.processing_info.get("user_1")
+        agent.stop_transcription_for_user("user_1")
+        if info is not None:
+            await asyncio.gather(info["task"], return_exceptions=True)
+
+    @staticmethod
+    def _value(registry, name, labels):
+        return registry.get_sample_value(name, {"provider": "gladia", **labels}) or 0.0
+
+    @pytest.mark.parametrize(
+        ("fallback_regions", "warns"),
+        [(["us-west"], True), ([""], True), (None, False)],
+        ids=["same_region", "empty_name", "unset"],
+    )
+    def test_warns_when_no_fallback_region_differs(
+        self, fallback_regions, warns, caplog
+    ):
+        config = GladiaConfig(
+            api_key="fake-key", region="us-west", fallback_regions=fallback_regions
+        )
+        with (
+            patch("providers.gladia.GladiaSTT", spec=GladiaSTT),
+            caplog.at_level(logging.WARNING),
+        ):
+            GladiaSttAgent(config)
+
+        assert ("GLADIA_FALLBACK_REGIONS" in caplog.text) is warns
+
+    async def test_new_sessions_use_the_configured_region_when_every_region_failed(
+        self,
+    ):
+        healthy = _BlockingStream()
+        agent, _ = self._agent(
+            {
+                "us-west": [_failed(_handshake_error(503)), healthy],
+                "eu-west": self._down(),
+            }
+        )
+        await self._run_session(agent)
+
+        await self._run_session(agent)
+
+        assert agent.processing_info["user_1"]["stream"] is healthy
+        await self._stop(agent)
+
+    async def test_a_refused_handshake_moves_the_session_to_the_next_region(
+        self, caplog
+    ):
+        healthy = _BlockingStream()
+        agent, registry = self._agent(
+            {"us-west": [_failed(_handshake_error(503))], "eu-west": [healthy]}
+        )
+
+        with caplog.at_level(logging.WARNING):
+            await self._run_session(agent)
+
+        assert agent.processing_info["user_1"]["stream"] is healthy
+        assert self._value(registry, "bbb_stt_session_starts_total", {}) == 2.0
+        assert (
+            self._value(
+                registry, "bbb_stt_session_ends_total", {"reason": "connect_error"}
+            )
+            == 1.0
+        )
+        assert (
+            self._value(
+                registry,
+                "bbb_stt_region_failovers_total",
+                {"from_region": "us-west", "to_region": "eu-west"},
+            )
+            == 1.0
+        )
+        assert any(
+            r.levelname == "WARNING"
+            and "us-west" in r.getMessage()
+            and "eu-west" in r.getMessage()
+            for r in caplog.records
+        )
+        await self._stop(agent)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _init_failure(503),
+            _refused(),
+            _raised_from(asyncio.TimeoutError(), asyncio.CancelledError()),
+        ],
+        ids=["session_request_5xx", "handshake_refused", "handshake_timeout"],
+    )
+    async def test_fails_over_on_what_an_outage_causes(self, error):
+        healthy = _BlockingStream()
+        agent, _ = self._agent({"us-west": [_failed(error)], "eu-west": [healthy]})
+
+        await self._run_session(agent)
+
+        assert agent.processing_info["user_1"]["stream"] is healthy
+        await self._stop(agent)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _init_failure(401),
+            _init_failure(400),
+            _init_failure(429),
+            aiohttp.ClientConnectionResetError("Cannot write to closing transport"),
+            # The session request goes to api.gladia.io whatever the region.
+            _wrapped(
+                _refused(),
+                "Failed to initialize Gladia session",
+                "failed to recognize speech after 3 attempts",
+            ),
+            _wrapped(
+                _raised_from(asyncio.TimeoutError(), asyncio.CancelledError()),
+                "Failed to initialize Gladia session",
+                "failed to recognize speech after 3 attempts",
+            ),
+        ],
+        ids=[
+            "auth",
+            "http_4xx",
+            "rate_limited",
+            "stream_phase",
+            "session_request_refused",
+            "session_request_timeout",
+        ],
+    )
+    async def test_stays_put_when_another_region_would_fail_alike(self, error):
+        agent, registry = self._agent(
+            {"us-west": [_failed(error)], "eu-west": [_BlockingStream()]}
+        )
+
+        await self._run_session(agent)
+
+        assert "user_1" not in agent.processing_info
+        assert self._value(registry, "bbb_stt_session_starts_total", {}) == 1.0
+
+    @staticmethod
+    def _down():
+        """More refusals than a region should ever be asked for."""
+        return [_failed(_handshake_error(503)) for _ in range(5)]
+
+    # retry_after_s=0: the skip has expired by the time the attempt fails, as
+    # when a WebSocket host never answers.
+    async def test_gives_up_once_every_region_failed(self):
+        agent, registry = self._agent(
+            {"us-west": self._down(), "eu-west": self._down()}, retry_after_s=0.0
+        )
+
+        await self._run_session(agent)
+
+        assert "user_1" not in agent.processing_info
+        assert self._value(registry, "bbb_stt_session_starts_total", {}) == 2.0
+        assert (
+            self._value(
+                registry,
+                "bbb_stt_region_failovers_total",
+                {"from_region": "us-west", "to_region": "eu-west"},
+            )
+            == 1.0
+        )
+
+        await self._run_session(agent)
+
+        assert self._value(registry, "bbb_stt_session_starts_total", {}) == 4.0
+        assert agent._stts["us-west"].stream.call_count == 2
+        assert agent._stts["eu-west"].stream.call_count == 2
+
+    async def test_new_sessions_skip_a_failed_region_until_it_may_be_back(self):
+        later = [_BlockingStream(), _BlockingStream()]
+        agent, _ = self._agent(
+            {
+                "us-west": [_failed(_handshake_error(503)), later[1]],
+                "eu-west": [_BlockingStream(), later[0]],
+            }
+        )
+        await self._run_session(agent)
+        await self._stop(agent)
+
+        with patch(
+            "providers.gladia.time.monotonic", return_value=time.monotonic() + 30
+        ):
+            await self._run_session(agent)
+        assert agent.processing_info["user_1"]["stream"] is later[0]
+        await self._stop(agent)
+
+        with patch(
+            "providers.gladia.time.monotonic", return_value=time.monotonic() + 61
+        ):
+            await self._run_session(agent)
+        assert agent.processing_info["user_1"]["stream"] is later[1]
+        await self._stop(agent)

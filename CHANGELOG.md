@@ -9,6 +9,14 @@ Final releases will consolidate all intermediate changes in chronological order.
 
 * feat: stream transcripts to the agents in the LiveKit room (`AGENT_TRANSCRIPTS_ENABLED`)
 
+## v0.6.0
+
+* feat(gladia): count provider errors by phase and reason
+* feat(gladia): fail a session over to another region
+* fix: log why a provider stream failed, without its URL credentials
+* fix: end a session its provider never opened as connect_error
+* docs: set the writing rules for commits, comments and docs
+
 ## v0.5.0
 
 * fix: import the STT provider before the worker forks job processes
