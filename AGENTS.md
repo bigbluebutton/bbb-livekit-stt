@@ -41,9 +41,14 @@ dependencies, run the agent, and run tests.
   - **`base.py`** — `BaseSttAgent(EventEmitter, ABC)` + `BaseSttConfig`. All
     provider-agnostic logic: room management, track subscription, audio pipeline,
     event emission, `_sanitize_locale()`.
+  - **`errors.py`** — `classify_provider_error()` maps a provider stream's
+    exception chain to the `phase` and `reason` metric labels by type, never by
+    message text. `describe_error()` and `format_traceback()` render it for a
+    log line without URL queries, which carry Gladia's session token.
   - **`gladia.py`** — `GladiaSttAgent` + `GladiaConfig` and the `gladia_config`
     singleton. Wraps the official LiveKit Gladia plugin. Confidence filtering via
     `_should_emit()` and translation support via `translation_lang_map`.
+    Region failover in `_after_connect_failure()`, a base pipeline hook.
   - **`openai.py`** — `OpenAiSttAgent` + `OpenAiConfig`. **Does not use the LiveKit
     OpenAI plugin**: it is a direct `aiohttp` client against
     `{base_url}/v1/audio/transcriptions`, because the plugin's `stream()` speaks a

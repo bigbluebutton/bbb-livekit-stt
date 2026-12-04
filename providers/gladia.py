@@ -1,9 +1,12 @@
+import functools
 import logging
 import os
+import time
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal
 
-from livekit.agents import stt
+from livekit.agents import APIError, stt
 from livekit.plugins.gladia import STT as GladiaSTT
 
 from config import (
@@ -17,9 +20,41 @@ from metrics import (
     DISCARD_LOW_CONFIDENCE,
     EVENT_TYPE_FINAL,
     EVENT_TYPE_INTERIM,
+    PROVIDER_ERROR_CONNECTION,
+    PROVIDER_ERROR_HTTP_5XX,
+    PROVIDER_ERROR_TIMEOUT,
     SttMetrics,
 )
 from providers.base import BaseSttAgent, BaseSttConfig
+from providers.errors import classify_provider_error
+
+# Mirrors the plugin's default region.
+DEFAULT_REGION = "eu-west"
+
+# Errors a region outage causes. Auth, 4xx and rate-limit errors would fail
+# in any region.
+FAILOVER_REASONS = frozenset(
+    {PROVIDER_ERROR_HTTP_5XX, PROVIDER_ERROR_CONNECTION, PROVIDER_ERROR_TIMEOUT}
+)
+
+
+def _region_failed(error: BaseException) -> bool:
+    _, reason = classify_provider_error(error)
+    # A 5xx counts as the region's, even on the session request, which names
+    # the region. If api.gladia.io itself failed, failover costs one attempt.
+    if reason == PROVIDER_ERROR_HTTP_5XX:
+        return True
+
+    # Any other session-request failure (the plugin wraps it in an APIError)
+    # happens at api.gladia.io, which every region shares.
+    seen = []
+    while error is not None and error not in seen:
+        if isinstance(error, APIError):
+            return False
+        seen.append(error)
+        error = error.__cause__
+    return reason in FAILOVER_REASONS
+
 
 DEFAULT_TRANSLATION_LANG_MAP = "de:de-DE,en:en-US,es:es-ES,fr:fr-FR,hi:hi-IN,it:it-IT,ja:ja-JP,pt:pt-BR,ru:ru-RU,zh:zh-CN"
 
@@ -74,6 +109,14 @@ class GladiaConfig(BaseSttConfig):
         )
     )
     region: str | None = field(default_factory=lambda: os.getenv("GLADIA_REGION", None))
+    # Not a plugin option. Regions to try, in order, when `region` is down.
+    # Off by default: failover sends audio to other regions.
+    fallback_regions: List[str] | None = field(
+        default_factory=lambda: _get_list_env("GLADIA_FALLBACK_REGIONS", None)
+    )
+    region_retry_after_s: float = field(
+        default_factory=lambda: _get_float_env("GLADIA_REGION_RETRY_AFTER_S", 60.0)
+    )
     # Never passed to the plugin: the agent reads it only to log a warning (see GladiaSttAgent).
     energy_filter: bool | None = field(
         default_factory=lambda: _get_bool_env("GLADIA_ENERGY_FILTER", None)
@@ -182,7 +225,79 @@ class GladiaSttAgent(BaseSttAgent):
                 "GLADIA_ENERGY_FILTER is not supported and is ignored: it ends "
                 "transcription at the speaker's first pause of 1.5 s or longer."
             )
-        self.stt = GladiaSTT(**config.to_stt_kwargs())
+        self.region = config.region or DEFAULT_REGION
+        self.regions = list(
+            dict.fromkeys([self.region, *filter(None, config.fallback_regions or [])])
+        )
+        self._stts = {}
+        for region in self.regions:
+            region_stt = GladiaSTT(**{**config.to_stt_kwargs(), "region": region})
+            region_stt.on("error", functools.partial(self._on_stt_error, region))
+            self._stts[region] = region_stt
+        self.stt = self._stts[self.region]
+        if config.fallback_regions and len(self.regions) == 1:
+            logging.warning(
+                f"GLADIA_FALLBACK_REGIONS names no region other than {self.region}: "
+                "region failover is off."
+            )
+        # Failed region -> time.monotonic() at which it may be tried again.
+        self._region_retry_at: Dict[str, float] = {}
+        # Stream -> regions its session has tried, in order; the last is the
+        # stream's own. An attempt can take longer to fail than
+        # region_retry_after_s, so the skip alone could send a session back to
+        # a region it already tried.
+        self._stream_regions = weakref.WeakKeyDictionary()
+        # Set by a failover for _create_stt_stream() to pick up.
+        self._failover_regions: tuple[str, ...] | None = None
+
+    def _on_stt_error(self, region: str, error: stt.STTError) -> None:
+        # The SDK's retried session-init failures show only here; the pipeline
+        # sees just the final error.
+        phase, reason = classify_provider_error(error.error)
+        self.metrics.provider_error(
+            self.provider_name,
+            phase,
+            reason,
+            region=region,
+            recoverable=error.recoverable,
+        )
+
+    def _available_region(self, tried: tuple[str, ...] = ()) -> str | None:
+        now = time.monotonic()
+        for region in self.regions:
+            if region not in tried and self._region_retry_at.get(region, 0.0) <= now:
+                return region
+        return None
+
+    def _after_connect_failure(self, user_id: str, stream, error: Exception) -> None:
+        tried = self._stream_regions.get(stream)
+        if tried is None or not _region_failed(error):
+            return
+
+        _, reason = classify_provider_error(error)
+        region = tried[-1]
+        retry_after = self.config.region_retry_after_s
+        self._region_retry_at[region] = time.monotonic() + retry_after
+        next_region = self._available_region(tried)
+        settings = self.participant_settings.get(user_id, {})
+        locale, provider = settings.get("locale"), settings.get("provider")
+        if next_region is None or self._shutdown.is_set() or not (locale and provider):
+            return
+
+        logging.warning(
+            f"Gladia region {region} failed ({reason}): restarting {user_id}'s "
+            f"transcription in {next_region}. New sessions skip {region} for "
+            f"{retry_after:g} s."
+        )
+        self._failover_regions = (*tried, next_region)
+        try:
+            self.start_transcription_for_user(user_id, locale, provider)
+        finally:
+            # _create_stt_stream() clears it, so still set means no stream opened.
+            restarted = self._failover_regions is None
+            self._failover_regions = None
+        if restarted:
+            self.metrics.region_failover(self.provider_name, region, next_region)
 
     @property
     def reports_confidence(self) -> bool:
@@ -197,11 +312,19 @@ class GladiaSttAgent(BaseSttAgent):
         return self.config.translation_lang_map
 
     def _create_stt_stream(self, locale: str | None) -> stt.SpeechStream:
+        tried = self._failover_regions
+        self._failover_regions = None
+        if tried is None:
+            # Every region failed recently: still try the configured one.
+            tried = (self._available_region() or self.region,)
+        region_stt = self._stts[tried[-1]]
         # A None locale ("auto") omits the language so Gladia auto-detects.
         if locale is None:
-            return self.stt.stream()
-
-        return self.stt.stream(language=locale)
+            stream = region_stt.stream()
+        else:
+            stream = region_stt.stream(language=locale)
+        self._stream_regions[stream] = tried
+        return stream
 
     def _audio_stream_options(self) -> dict:
         # The plugin sends 100 ms chunks, so 100 ms frames add no delay.

@@ -5,6 +5,13 @@ Intermediate pre-release changes will only be registered *separately* in their
 respective tag's CHANGELOG.
 Final releases will consolidate all intermediate changes in chronological order.
 
+## UNRELEASED
+
+* feat(gladia): count provider errors by phase and reason
+* feat(gladia): fail a session over to another region
+* fix: log why a provider stream failed, without its URL credentials
+* fix: end a session its provider never opened as connect_error
+
 ## v0.5.0
 
 * fix: import the STT provider before the worker forks job processes
