@@ -218,6 +218,9 @@ transcript resolution, or Redis message handling — never guess what will work.
 test-driven development: write tests for the desired behaviour first, then iterate
 until they pass. Do not add tests for input shapes the callers cannot produce.
 
+Each new test must fail on a plausible bug no other test catches. Drop or merge
+one that repeats another or cannot fail.
+
 ### Gotchas
 
 - **Bare `uv run pytest` runs the integration tests too.** `testpaths = ["tests"]`
@@ -292,55 +295,64 @@ Changelog entries MUST be the commit message title and should be added in
 chronological order under the UNRELEASED section. Changes should be aggregated by
 commit type; see above list of prefixes and follow that order.
 
-## Commit message guidelines
+A release commit is titled with the bare version (`0.6.0`). It renames
+UNRELEASED to `vX.Y.Z` in `CHANGELOG.md` and bumps `pyproject.toml` and
+`uv.lock` (`uv lock`). The `vX.Y.Z` tag goes on that commit.
 
-- Commit message titles should be structured with convetional-commits: https://www.conventionalcommits.org/en/v1.0.0/
-- Meaningful message
-```
-The body should provide a meaningful commit message, which:
-. explains the problem the change tries to solve, i.e. what is wrong
-  with the current code without the change.
-. justifies the way the change solves the problem, i.e. why the
-  result with the change is better.
-. alternate solutions considered but discarded, if any.
-```
-- Make separate commits for logically separate changes
-```
-Unless your patch is really trivial, you should not be sending
-out a patch that was generated between your working tree and
-your commit head.  Instead, always make a commit with complete
-commit message and generate a series of patches from your
-repository.  It is a good discipline.
+## Commit conventions
 
-Give an explanation for the change(s) that is detailed enough so
-that people can judge if it is good thing to do, without reading
-the actual patch text to determine how well the code does what
-the explanation promises to do.
+Conventional-commit title
+([spec](https://www.conventionalcommits.org/en/v1.0.0/)), lines capped at 72
+characters, imperative mood, present tense for the status quo ("The agent drops
+the transcript", not "dropped the transcript"). Separate commits for logically
+separate changes.
 
-If your description starts to get too long, that's a sign that you
-probably need to split up your commit to finer grained pieces.
-That being said, patches which plainly describe the things that
-help reviewers check the patch, and future maintainers understand
-the code, are the most beautiful patches.  Descriptions that summarize
-the point in the subject well, and describe the motivation for the
-change, the approach taken by the change, and if relevant how this
-differs substantially from the prior version, are all good things
-to have.
+The body answers **what is wrong, why this change is better, and how it works**,
+each in its own block, and nothing else. Be succinct: a long body usually means
+the commit should be split or the text cut. No AI or co-author trailers.
+
+Stage by explicit path, never `git add -A`, `.` or `commit -a`: the tree often
+carries untracked local files. A commit carries only what the change needs.
+
+Leave out anything a reader of the final tree cannot identify:
+- how the defect was found;
+- intermediate versions of the change. A discarded alternative gets a brief
+  mention only when it explains the final choice;
+- lists a reader can produce with one grep;
+- restating what the diff plainly shows.
+
+## Comments and docstrings
+
+Comment what is **not obvious from the code**, and say *why*, not *what*. A
+value or check that looks arbitrary or wrong until you know the constraint
+deserves a comment; obvious code gets none.
+
+Same exclusions as commit bodies: no incident narrative, no "this used to be".
+State each fact in one comment only. No review or ticket ids in code, comments,
+log lines, error strings or commit messages.
+
+## Documentation
+
+Document a new env var in `.env.example`, in a line or two. Add README text only
+for user-facing behaviour that needs more; a single setting gets no README
+section.
+
+## Writing style
+
+Commit messages, comments and docs are read once, by someone new to the code.
+Write for that reader:
+- Plain words. Use the code's own names and common Python and LiveKit terms; do
+  not coin phrases.
+- Short sentences, one idea each. Say what happens, then why it matters.
+- A sentence that needs a second read gets rewritten, even if it is accurate.
+
+Example, a comment on a field:
+
 ```
-- Present tense
-```
-The problem statement that describes the status quo is written in the
-present tense.  Write "The code does X when it is given input Y",
-instead of "The code used to do Y when given input X".  You do not
-have to say "Currently"---the status quo in the problem statement is
-about the code _without_ your change, by project convention.
-```
-- Imperative mood
-```
-Describe your changes in imperative mood, e.g. "make xyzzy do frotz"
-instead of "[This patch] makes xyzzy do frotz" or "[I] changed xyzzy
-to do frotz", as if you are giving orders to the codebase to change
-its behavior.  Try to make sure your explanation can be understood
-without external resources. Instead of giving a URL to a mailing list
-archive, summarize the relevant points of the discussion.
+Bad:  # Stream -> regions its session tried, its own last. A session tries
+      # each region once, since a failed attempt can outlast the skip.
+Good: # Stream -> regions its session has tried, in order; the last is the
+      # stream's own. An attempt can take longer to fail than
+      # region_retry_after_s, so that wait alone could send a session back to
+      # a region it already tried.
 ```
